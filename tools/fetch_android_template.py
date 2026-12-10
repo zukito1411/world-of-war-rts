@@ -1,4 +1,4 @@
-"""Install just the Android debug member of the official Godot template archive."""
+"""Install just the requested Android member of the official Godot template archive."""
 
 import argparse
 import io
@@ -48,6 +48,7 @@ class RangeFile(io.RawIOBase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
     args.destination.mkdir(parents=True, exist_ok=True)
     url = (
@@ -55,7 +56,7 @@ def main():
         "Godot_v4.7.2-stable_export_templates.tpz"
     )
     with ZipFile(RangeFile(url)) as archive:
-        for name in ("version.txt", "android_debug.apk"):
+        for name in ("version.txt", "android_release.apk" if args.release else "android_debug.apk"):
             with archive.open("templates/" + name) as member:
                 temp = args.destination / (name + ".partial")
                 with temp.open("wb") as output:

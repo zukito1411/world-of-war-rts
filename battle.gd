@@ -3,7 +3,6 @@ extends RefCounted
 signal notice(message: String)
 signal finished(winner: int)
 
-const COST := {"core": 460, "foundry": 220, "engineer": 80, "rifle": 115, "ace": 265}
 const HP := {"core": 1500, "foundry": 710, "engineer": 110, "rifle": 230, "ace": 680,
 	"wave": 145, "golem": 2200, "boss": 7300}
 const FORGE := [
@@ -16,6 +15,23 @@ const NEUTRAL = 2
 
 class Piece:
 	var number: int
+	var code := ""
+	var title := ""
+	var art := ""
+	var flavor := ""
+	var queue_code := ""
+	var queue_upgrade := false
+	var resource := "gold"
+	var pending_resource := ""
+	var pending_mine := -1
+	var speed := 82.0
+	var rate := 1.13
+	var airborne := false
+	var anti_air := true
+	var hit_ground := true
+	var skills: Array = []
+	var skill_ready: Array[float] = [0.0,0.0,0.0,0.0]
+	var ward_until := 0.0
 	var kind: String
 	var side: int
 	var pos: Vector2
@@ -52,6 +68,17 @@ class Piece:
 var spec: Dictionary
 var units: Array[Piece] = []
 var gold: Array[int] = [500, 500]
+var lumber: Array[int] = [150, 150]
+var races: Array[int] = [8,3]
+var roster: Dictionary
+var difficulty := 1
+var woods: Array[Dictionary] = []
+var siege_until := 0.0
+var relief_until := 0.0
+var bot_blueprint := ""
+var bot_builder: Piece
+var bot_build_pos := Vector2.ZERO
+var bot_build_until := 0.0
 var mines: Array[Dictionary] = []
 var grid := AStarGrid2D.new()
 var solid := {}
@@ -74,8 +101,11 @@ var wave_count: int = 0
 var ended: bool = false
 var serial: int = 0
 
-func _init(data: Dictionary) -> void:
-	spec = data
+func _init(theater: Dictionary, player_race: int = 8, enemy_race: int = 3, level: int = 1, starter: String = "") -> void:
+	spec = theater
+	roster = JSON.parse_string(FileAccess.get_file_as_string("res://assets/roster.json"))
+	races = [player_race,enemy_race]
+	difficulty = clampi(level,0,2)
 	var size := int(spec.grid_size)
 	grid.region = Rect2i(0, 0, size, size)
 	grid.cell_size = Vector2.ONE * int(spec.cell_size)
@@ -97,14 +127,24 @@ func _init(data: Dictionary) -> void:
 	for side in 2:
 		var home := point(spec.homes[side])
 		origin.append(home)
-		spawn("core", side, home)
-		spawn("foundry", side, free_site(home + Vector2(104, 44), 2))
-		for i in 4:
-			var worker := spawn("engineer", side, near(home + Vector2(-50 + i * 23, 70 + (i % 2) * 20)))
+		var f := faction(side)
+		spawn_entry(f.core,side,home)
+		spawn_entry(f.production,side,free_site(home + Vector2(104,44),2))
+		for food in f.buildings:
+			if data(food).supply >= 5 and data(food).tier == 1:
+				spawn_entry(food,side,free_site(home+Vector2(96,-78),2))
+				break
+		for k in 7:
+			var wood := near(home+Vector2(136+k*14, -114+(k%3)*26))
+			woods.append({"pos":wood,"wood":1400})
+		for i in 5:
+			var worker := spawn_entry(f.worker,side,near(home+Vector2(-58+i*24,70+(i%2)*20)))
 			worker.goal = "gather"
+			worker.resource = "wood" if i >= 3 else "gold"
 		for i in 3:
-			spawn("rifle", side, near(home + Vector2(-80 + i * 29, -72)))
-		spawn("ace", side, near(home + Vector2(-84, 20)))
+			spawn_entry(f.ranged if i == 2 else f.starter,side,near(home+Vector2(-80+i*29,-72)))
+		var hero: String = starter if side == 0 and starter in f.heroes else f.heroes[0]
+		spawn_entry(hero,side,near(home+Vector2(-84,20)))
 	spawn_vault()
 
 func point(a: Array) -> Vector2:
@@ -155,6 +195,7 @@ func spawn(kind: String, side: int, pos: Vector2, tier: int = 0) -> Piece:
 	u.kind = kind
 	u.side = side
 	u.pos = pos
+	u.title = kind.capitalize()
 	u.max_hp = HP[kind] + (tier * 23 if kind == "wave" else 0)
 	u.hp = u.max_hp
 	match kind:
@@ -206,6 +247,9 @@ func route(u: Piece, dest: Vector2) -> void:
 	u.path = PackedVector2Array()
 	u.waypoint = 0
 	u.next_route = time + 0.85
+	if u.airborne:
+		u.path.append(dest.clamp(Vector2(25,25),Vector2(3175,3175)))
+		return
 	if not grid.region.has_point(from) or not grid.region.has_point(to):
 		return
 	u.path = grid.get_point_path(from, to)
@@ -242,37 +286,18 @@ func find_close(p: Vector2, side: int, radius: float, hostile: bool = false) -> 
 	return chosen
 
 func train(side: int, kind: String) -> bool:
-	var buildings := owned(side,"core" if kind == "engineer" else "foundry")
-	if gold[side] < COST[kind] or buildings.is_empty() or owned(side,kind).size() >= (1 if kind == "ace" else 28):
+	var f := faction(side)
+	if kind == "engineer":
+		return train_entry(side,f.worker)
+	if kind == "ace":
+		for code in f.heroes:
+			if train_entry(side,code):
+				return true
 		return false
-	for u in buildings:
-		if time >= u.ready and time >= u.building_until:
-			gold[side] -= COST[kind]
-			u.ready = time + (6.0 if kind == "ace" else 3.2)
-			var unit := spawn(kind,side,near(u.pos + Vector2(45,30)))
-			if kind == "engineer":
-				unit.goal = "gather"
-			return true
-	return false
+	return train_entry(side,f.starter)
 
 func build(side: int, kind: String, p: Vector2) -> bool:
-	var worker := find_worker(side,p,128)
-	if worker == null or gold[side] < COST[kind] or not p.is_finite() or not open(p):
-		return false
-	var enemy := find_close(p,side,75,true)
-	if enemy != null:
-		return false
-	for u in units:
-		if u.alive() and u.structure() and u.pos.distance_to(p) < u.radius + 39:
-			return false
-	gold[side] -= COST[kind]
-	var new_base := spawn(kind,side,p)
-	new_base.hp = 0.28 * new_base.max_hp
-	new_base.building_until = time+9.0
-	worker.goal = "gather"
-	if kind == "core" and side == 1:
-		origin[side] = p
-	return true
+	return build_entry(side,faction(side).core if kind == "core" else faction(side).production,p)
 
 func find_worker(side: int, p: Vector2, distance: float) -> Piece:
 	var result: Piece
@@ -302,25 +327,36 @@ func mining(u: Piece) -> void:
 	var cores := owned(u.side,"core")
 	if cores.is_empty():
 		return
-	if u.mine < 0 or mines[u.mine].gold <= 0:
-		u.mine = available_mine(u.pos,u.side)
-	if u.mine < 0:
+	var sources := mines if u.resource == "gold" else woods
+	if u.cargo == 0 and (u.mine < 0 or u.mine >= sources.size() or int(sources[u.mine][u.resource]) <= 0):
+		u.mine = available_mine(u.pos,u.side) if u.resource == "gold" else wood_source(u.pos)
+	if u.mine < 0 and u.cargo == 0:
 		return
 	var core: Piece = cores[0]
 	for building in cores:
 		if building.pos.distance_squared_to(u.pos) < core.pos.distance_squared_to(u.pos):
 			core = building
-	var p: Vector2 = near(core.pos) if u.cargo > 0 else mines[u.mine].pos
+	var p: Vector2 = near(core.pos) if u.cargo > 0 else sources[u.mine].pos
 	if u.pos.distance_to(p) < (49.0 if u.cargo > 0 else 23.0):
 		if time < u.ready:
 			return
 		if u.cargo != 0:
-			gold[u.side] += u.cargo
+			if u.resource == "gold":
+				gold[u.side] += u.cargo
+			else:
+				lumber[u.side] += u.cargo
 			u.cargo = 0
+			if not u.pending_resource.is_empty():
+				u.resource = u.pending_resource
+				u.mine = u.pending_mine
+				u.pending_resource = ""
 		else:
-			u.cargo = mini(22, int(mines[u.mine].gold))
-			mines[u.mine].gold -= u.cargo
-		u.ready = time + 0.9
+			var load := 22 if u.resource == "gold" else 12
+			if races[u.side] == 8:
+				load = int(round(load*1.25))
+			u.cargo = mini(load,int(sources[u.mine][u.resource]))
+			sources[u.mine][u.resource] -= u.cargo
+		u.ready = time+0.9
 		u.next_route = 0.0
 	elif u.next_route <= time and (u.waypoint >= u.path.size() or p.distance_to(u.dest) > 12.0):
 		u.dest = p
@@ -332,11 +368,14 @@ func ward_active() -> bool:
 			return true
 	return false
 
+func can_hit(u: Piece, other: Piece) -> bool:
+	return other != null and other.alive() and other.side != u.side and (u.anti_air if other.airborne else u.hit_ground) and (other.kind != "boss" or not ward_active())
+
 func enemy_for(u: Piece, radius: float) -> Piece:
 	var closest: Piece
 	var left := radius * radius
 	for other in units:
-		if other.side == u.side or not other.alive() or (other.kind == "boss" and ward_active()):
+		if not can_hit(u,other):
 			continue
 		if u.side == NEUTRAL and other.side == NEUTRAL:
 			continue
@@ -347,9 +386,9 @@ func enemy_for(u: Piece, radius: float) -> Piece:
 	return closest
 
 func strike(u: Piece, target: Piece) -> void:
-	if target.kind == "boss" and ward_active():
+	if not can_hit(u,target):
 		return
-	u.cooldown = 0.73 if u == carrier else 1.13
+	u.cooldown = u.rate*.73 if u == carrier else u.rate
 	u.firing = 0.19
 	u.shot = target.pos
 	u.orient = u.pos.direction_to(target.pos)
@@ -358,7 +397,15 @@ func strike(u: Piece, target: Piece) -> void:
 	if u.kind == "ace" and u.hp <= u.max_hp * 0.5:
 		bonus += 0.25 * u.damage
 		u.cooldown *= 0.78
-	target.hp -= (u.damage+bonus) * 100.0 / (100.0 + 5.0*target.armor)
+	var weight := 1.60 if u.flavor == "siege" and target.structure() else 1.0
+	impact(u,target,(u.damage+bonus)*weight)
+
+func impact(u: Piece, target: Piece, damage: float) -> void:
+	if not target.alive() or (target.kind == "boss" and ward_active()):
+		return
+	target.last_hit = time
+	var reduction := 0.55 if target.ward_until > time else 1.0
+	target.hp -= damage * reduction * 100.0 / (100.0 + 5.0*target.armor)
 	if target.hp <= 0:
 		on_death(target,u)
 
@@ -434,7 +481,7 @@ func move_piece(u: Piece, dt: float) -> void:
 	if u.pos.distance_to(aim) < 9:
 		u.waypoint += 1
 		return
-	var speed := 68.0 if u.kind == "engineer" else (47.0 if u.side == NEUTRAL else 82.0)
+	var speed := 47.0 if u.side == NEUTRAL else u.speed
 	var dir := u.pos.direction_to(aim)
 	var offset := Vector2.ZERO
 	for ally in units:
@@ -445,7 +492,7 @@ func move_piece(u: Piece, dt: float) -> void:
 		if d < 20.0:
 			offset += (v.normalized() if d > 0.01 else dir.orthogonal() * (1 if u.number % 2 == 0 else -1)) * (20-d)/23.0
 	var next := u.pos + (dir + offset.limit_length(0.52)).normalized() * minf(speed*dt,u.pos.distance_to(aim))
-	if open(next):
+	if u.airborne or open(next):
 		u.orient = dir
 		u.pos = next
 	elif open(u.pos + dir * speed * dt):
@@ -466,6 +513,12 @@ func mobile(u: Piece, dt: float) -> void:
 			return
 		if u.goal == "move" and u.waypoint >= u.path.size():
 			u.goal = "idle"
+	if u.flavor == "support" and u.goal != "move" and u.cooldown <= 0:
+		for ally in units:
+			if ally != u and ally.side == u.side and ally.alive() and not ally.structure() and ally.hp < ally.max_hp*.78 and ally.pos.distance_to(u.pos)<110:
+				ally.hp = minf(ally.max_hp,ally.hp+24.)
+				u.cooldown = 2.4
+				break
 	if u.damage > 0 and u.goal != "move":
 		var enemy := u.focus
 		if enemy == null or not enemy.alive() or (enemy.kind=="boss" and ward_active()):
@@ -502,71 +555,284 @@ func deploy(side: int, dest: Vector2) -> void:
 			order(u,point,"advance")
 		index += 1
 
+func hit_near(side: int, position: Vector2, radius: float) -> Piece:
+	var nearest: Piece
+	var best := radius*radius
+	for u in units:
+		if u.alive() and u.side == 1-side and (u.damage > 0 or u.structure()):
+			var d := u.pos.distance_squared_to(position)
+			if d < best:
+				best = d
+				nearest = u
+	return nearest
+
+func army_power(side: int, position: Vector2 = Vector2.INF, radius: float = 0.) -> float:
+	var strength := 0.
+	for u in force(side):
+		if position.is_finite() and u.pos.distance_to(position)>radius:
+			continue
+		var base := maxf(10.,u.damage)/maxf(.75,u.rate)
+		strength += (base*.021+u.hp*.0027)*(1.14 if u.airborne else 1.)
+	return strength
+
+func pressure_target() -> Piece:
+	var best: Piece
+	var value := -INF
+	var army := force(1)
+	if army.is_empty():
+		return null
+	var anchor := army[0].pos
+	for enemy in units:
+		if not enemy.alive() or not enemy.structure() or enemy.side != 0:
+			continue
+		var garrison := army_power(0,enemy.pos,255)
+		var defenses := 0.0
+		for structure in owned(0,"foundry"):
+			if structure.damage > 0 and structure.pos.distance_to(enemy.pos) < 190:
+				defenses += structure.damage*.016
+		var score := 11.0 if enemy.kind=="core" else 8.0+minf(5.0,data(enemy.code).trains.size()*1.4)
+		score += (1.-enemy.hp/enemy.max_hp)*8.0
+		score -= anchor.distance_to(enemy.pos)/210.0 + garrison*.82 + defenses
+		if score > value:
+			value = score
+			best = enemy
+	return best
+
+func orders_for_siege(target: Piece) -> void:
+	var index := 0
+	for u in force(1):
+		var direction := target.pos.direction_to(u.pos)
+		var point := target.pos + direction.rotated((index%5-2)*.18) * (32.0 if u.reach<60 else minf(125.,u.reach*.76))
+		var urgent := not u.focus or not u.focus.alive() or u.focus==target
+		if urgent and (u.goal!="advance" or u.dest.distance_to(point)>56 or (u.waypoint>=u.path.size() and u.pos.distance_to(point)>65)) and u.firing<=0.0:
+			order(u,point,"advance",target if u.flavor=="siege" else null)
+		index += 1
+
+func total_code(side: int, code: String) -> int:
+	var n := 0
+	for u in units:
+		if u.alive() and u.side == side:
+			if u.code == code or u.queue_code == code:
+				n += 1
+	return n
+
+func choose_build(code: String, home: Piece) -> bool:
+	var info := data(code)
+	if home == null or info.is_empty() or not funds(1,info) or not has_requirements(1,info):
+		return false
+	if not bot_blueprint.is_empty():
+		return false
+	for k in 8:
+		var bearing := TAU*float((k+roundi(time/10))%8)/8.
+		var p := free_site(home.pos+Vector2.RIGHT.rotated(bearing)*(88.+(k%3)*25.),2)
+		var cleared := p.is_finite()
+		for u in units:
+			if u.alive() and u.structure() and p.distance_to(u.pos)<u.radius+40:
+				cleared=false
+				break
+		if cleared and hit_near(1,p,100) == null:
+			var worker := find_worker(1,p,700)
+			if worker == null:
+				return false
+			if build_entry(1,code,p):
+				return true
+			bot_blueprint=code
+			bot_builder=worker
+			bot_build_pos=p
+			bot_build_until=time+38.
+			order(worker,p,"move")
+			return true
+	return false
+
+func advance_blueprint() -> void:
+	if bot_blueprint.is_empty():
+		return
+	if bot_builder == null or not bot_builder.alive() or time>=bot_build_until or hit_near(1,bot_build_pos,100)!=null:
+		bot_blueprint=""
+		bot_builder=null
+		return
+	if build_entry(1,bot_blueprint,bot_build_pos):
+		bot_blueprint=""
+		bot_builder=null
+
+func meet_prerequisite(info: Dictionary, home: Piece) -> bool:
+	var f := faction(1)
+	for need in info.requires:
+		if owns_code(1,need):
+			continue
+		if need in f.tier:
+			if home != null:
+				for upgrade in data(home.code).upgrades:
+					if upgrade in f.tier and upgrade_entry(home,upgrade):
+						return true
+		elif need in f.buildings and total_code(1,need)==0:
+			if choose_build(need,home):
+				return true
+	return false
+
+func armor_mix() -> String:
+	var flyers := 0
+	var ground := 0
+	for foe in force(0):
+		if foe.airborne:
+			flyers += 1
+		else:
+			ground += 1
+	if flyers >= 2:
+		return "anti_air"
+	if time > 235 and ground < 12:
+		return "siege"
+	return "ranged"
+
+func develop(home: Piece, under_attack: bool) -> void:
+	if home == null or time < home.building_until:
+		return
+	advance_blueprint()
+	var f := faction(1)
+	var food := supply(1)
+	if food.y - food.x < 7:
+		for code in f.buildings:
+			var b := data(code)
+			if b.supply > 0 and choose_build(code,home):
+				break
+	var workers := owned(1,"engineer").size()
+	if workers < (6 if difficulty==2 else 5):
+		train_entry(1,f.worker)
+	if total_code(1,f.production)==0:
+		choose_build(f.production,home)
+		return
+	var army := force(1)
+	if not under_attack and army.size() >= (5 if difficulty==2 else 7):
+		var target_tier := 3 if time>270 else 2 if time>105 else 1
+		if hq_tier(1)<target_tier and hq_tier(1)>0:
+			var tier_code: String = f.tier[hq_tier(1)]
+			var info := data(tier_code)
+			if not upgrade_entry(home,tier_code):
+				meet_prerequisite(info,home)
+	if army.size() >= 5 and owned(1,"ace").size()<hq_tier(1):
+		for hero in f.heroes:
+			if can_train(1,hero) and train_entry(1,hero):
+				break
+			if total_code(1,hero)==0:
+				for b in data(hero).producer:
+					if total_code(1,b)==0 and choose_build(b,home):
+						break
+			if not bot_blueprint.is_empty():
+				break
+
+	var desired := armor_mix()
+	var picks: Array = f.units.duplicate()
+	picks.sort_custom(func(a, b): return troop_grade(data(a),desired)>troop_grade(data(b),desired))
+	var trained := 0
+	for code in picks:
+		if train_entry(1,code):
+			trained += 1
+			if trained >= (3 if difficulty==2 else 2):
+				break
+	if not under_attack and army.size()>=6 and bot_blueprint.is_empty() and gold[1]>410:
+		for code in picks:
+			var advanced := data(code)
+			if advanced.tier>hq_tier(1) or advanced.gold<110 or not has_requirements(1,advanced):
+				continue
+			for b in advanced.producer:
+				if total_code(1,b) < (1 if b != f.production else 2) and choose_build(b,home):
+					return
+
+func troop_grade(info: Dictionary, desired: String) -> float:
+	var stock := total_code(1,info.id)
+	var bias := 0.0
+	match desired:
+		"anti_air":
+			bias = 4.0 if info.air else -3.0
+		"siege":
+			bias = 3.0 if info.role=="siege" and stock<4 else 0.0
+		_:
+			bias = 1.75 if info.role=="ranged" and stock<4 else 0.0
+	return bias+float(info.damage)*.026+float(info.hp)*.0015-float(info.gold)*.003-stock*.75
+
 func bot() -> void:
-	var side := 1
-	var cores := owned(side,"core")
-	var attack := find_close(origin[side],side,155,true)
+	var cores := owned(1,"core")
 	var home: Piece = cores[0] if not cores.is_empty() else null
+	for h in cores:
+		if h.pos.distance_to(origin[1])<home.pos.distance_to(origin[1]):
+			home = h
+	var attack := hit_near(1,origin[1],170)
 	if retreat_until > time:
-		if find_worker(side,regroup,90) != null and build(side,"core",regroup):
+		if find_worker(1,regroup,110) != null and build(1,"core",regroup):
 			retreat_until = 0.0
 			notice.emit("Enemy core under construction")
 		return
-	if not retreat_used and home != null and home.hp < home.max_hp * 0.32 and home.last_hit+18 > time and gold[side]>=COST.core:
-		var mine := available_mine(home.pos,side,true)
-		if mine >= 0 and owned(side,"engineer").size() >= 2:
+	if not retreat_used and home != null and home.hp < home.max_hp*.33 and home.last_hit+18>time and funds(1,data(faction(1).core)):
+		var mine := available_mine(home.pos,1,true)
+		if mine >= 0 and owned(1,"engineer").size() >= 2:
 			var p: Vector2 = mines[mine].pos
 			regroup = free_site(p,3)
 			if regroup.is_finite():
 				retreat_used = true
-				retreat_until = time+100
-				var count := 0
-				for u in owned(side,"engineer"):
-					order(u,regroup+Vector2.RIGHT.rotated(count*TAU/5)*40,"move")
-					count += 1
-					if count == 5:
+				retreat_until = time+100.
+				var i := 0
+				for u in owned(1,"engineer"):
+					order(u,regroup+Vector2.RIGHT.rotated(i*TAU/5)*40,"move")
+					i += 1
+					if i == 5:
 						break
-				deploy(side,regroup)
+				deploy(1,regroup)
 				return
-	if home != null and time>=home.building_until and owned(side,"foundry").is_empty():
-		var p := free_site(home.pos + Vector2(65, 48), 2)
-		if p.is_finite():
-			build(side,"foundry",p)
-	for worker in owned(side,"engineer"):
-		if worker.goal == "move" and worker.waypoint >= worker.path.size():
+	for worker in owned(1,"engineer"):
+		if worker != bot_builder and worker.goal == "move" and worker.waypoint >= worker.path.size():
 			worker.goal = "gather"
 			worker.mine = -1
-	if owned(side,"engineer").size() < 4:
-		train(side,"engineer")
-	if not train(side,"ace"):
-		train(side,"rifle")
+	develop(home,attack!=null)
+	var army := force(1)
+	var heroes := owned(1,"ace")
+	for h in heroes:
+		if h.hp<h.max_hp*.23 and home!=null and h.pos.distance_to(home.pos)>85.:
+			order(h,near(home.pos),"move")
+		elif difficulty>0 and enemy_for(h,180.) != null:
+			for slot in range(3,-1,-1):
+				if hero_skill(h,slot):
+					break
 	if attack != null:
-		deploy(side,attack.pos)
+		siege_until=0.0
+		deploy(1,attack.pos)
 		return
-	var assault := force(side)
-	if assault.size() < 6:
+	if army.size()<4:
 		return
-	var heroes := owned(side,"ace")
+	var target := pressure_target()
+	if target != null and time >= 190-32*difficulty and army.size()>=9-difficulty*2:
+		var strength := army_power(1)
+		var guards := army_power(0,target.pos,245)
+		var bare := guards <= strength*(.72+difficulty*.1)
+		if (bare and time>=relief_until) or (siege_until>time and guards<strength*1.37):
+			if siege_until <= time:
+				siege_until=time+68.
+			orders_for_siege(target)
+			return
+		if siege_until>time:
+			siege_until=0.0
+			relief_until=time+20.
+			deploy(1,near((target.pos+origin[1])*.5))
+			return
 	if not heroes.is_empty():
-		var hero := heroes[0]
-		if rapier.is_finite() and hero.pos.distance_to(rapier) < maxf(75,(rapier_expiry-time)*54):
-			deploy(side,rapier)
+		var h := heroes[0]
+		if rapier.is_finite() and h.pos.distance_to(rapier) < maxf(75.,(rapier_expiry-time)*54):
+			deploy(1,rapier)
 			return
-		if time >= 260 and hero.pos.distance_to(forge) < 750:
+		if time>=260 and h.pos.distance_to(forge)<680:
 			for i in range(3,-1,-1):
-				if hero.perk < i and hero.xp >= FORGE[i][2] and gold[side] >= FORGE[i][1]+125:
-					if not purchase(hero,i):
-						deploy(side,forge)
+				if h.perk<i and h.xp>=FORGE[i][2] and gold[1]>=FORGE[i][1]+180:
+					if not purchase(h,i):
+						deploy(1,forge)
 					return
-		if time >= 540 and hero.xp >= 350 and assault.size() >= 12 and not owned(NEUTRAL,"boss").is_empty():
-			deploy(side,vault)
+		if time>=525 and h.xp>=340 and army.size()>=12 and not owned(NEUTRAL,"boss").is_empty():
+			deploy(1,vault)
 			return
-	if wave_count > 0 and assault.size() < 16:
-		deploy(side,fountain)
-		return
-	var enemy_bases := owned(0,"core")+owned(0,"foundry")
-	if not enemy_bases.is_empty():
-		deploy(side,enemy_bases[0].pos)
+	if wave_count>0 and time>=150:
+		deploy(1,fountain)
+	elif target != null and army.size()>=7:
+		orders_for_siege(target)
+	else:
+		deploy(1,near(point(spec.crown)))
 
 func tick(dt: float) -> void:
 	if ended:
@@ -594,7 +860,10 @@ func tick(dt: float) -> void:
 			continue
 		u.cooldown = maxf(0,u.cooldown-dt)
 		u.firing = maxf(0,u.firing-dt)
+		if u.kind == "ace" and time-u.last_hit>4 and u.pos.distance_to(origin[u.side])<110:
+			u.hp = minf(u.max_hp,u.hp+dt*19.)
 		if u.structure():
+			finish_production(u)
 			if time < u.building_until:
 				u.hp = minf(u.max_hp,u.hp+u.max_hp*dt*0.11)
 			elif u.damage > 0 and u.cooldown <= 0:
@@ -604,10 +873,257 @@ func tick(dt: float) -> void:
 		else:
 			mobile(u,dt)
 	if time >= next_think:
-		next_think = time+8.4
+		next_think = time+(9.0-2.4*difficulty)
 		bot()
 		units.assign(units.filter(func(u): return u.alive()))
 		for side in 2:
 			if owned(side,"core").is_empty() and owned(side,"foundry").is_empty():
 				ended = true
 				finished.emit(1-side)
+
+func faction(side: int) -> Dictionary:
+	return roster.factions[races[side]]
+
+func data(code: String) -> Dictionary:
+	return roster.units.get(code,{})
+
+func race_name(side: int) -> String:
+	return faction(side).name
+
+func faction_color(side: int) -> Color:
+	return Color.html(faction(side).color)
+
+func spawn_entry(code: String, side: int, p: Vector2) -> Piece:
+	var info := data(code)
+	var role := {"worker":"engineer","unit":"rifle","hero":"ace","core":"core","building":"foundry"}
+	var u := spawn(role[info.kind],side,p)
+	u.code = code
+	u.title = info.name
+	u.art = info.portrait
+	u.flavor = info.role
+	u.damage = info.damage
+	u.armor = info.armor
+	u.max_hp = info.hp
+	u.hp = u.max_hp
+	u.reach = info.range
+	u.rate = info.cooldown
+	u.speed = info.speed
+	u.airborne = info.role == "air"
+	u.anti_air = info.air
+	u.hit_ground = info.ground
+	u.skills = info.skills
+	return u
+
+func owns_code(side: int, code: String) -> bool:
+	for u in units:
+		if u.side == side and u.code == code and u.alive() and time >= u.building_until:
+			return true
+	# A hall upgraded to a later tier also meets lower-tier prerequisites.
+	var tech: Array = faction(side).tier
+	return code in tech and tech.find(code) < hq_tier(side)
+
+func hq_tier(side: int) -> int:
+	var top := 0
+	var tech: Array = faction(side).tier
+	for core in owned(side,"core"):
+		if time >= core.building_until:
+			top = maxi(top,tech.find(core.code)+1)
+	return top
+
+func supply(side: int) -> Vector2i:
+	var used := 0
+	var cap := 0
+	for u in units:
+		if u.alive() and u.side == side and not u.code.is_empty():
+			var info := data(u.code)
+			cap += int(info.supply) if time >= u.building_until else 0
+			used += int(info.food)
+			if not u.queue_code.is_empty() and not u.queue_upgrade:
+				used += int(data(u.queue_code).food)
+	return Vector2i(used, mini(100,cap))
+
+func funds(side: int, info: Dictionary) -> bool:
+	return gold[side] >= info.gold and lumber[side] >= info.wood
+
+func has_requirements(side: int, info: Dictionary) -> bool:
+	for need in info.requires:
+		if not owns_code(side,need):
+			return false
+	return true
+
+func pay(side: int, info: Dictionary) -> void:
+	gold[side] -= int(info.gold)
+	lumber[side] -= int(info.wood)
+
+func can_train(side: int, code: String) -> bool:
+	var info := data(code)
+	if info.is_empty() or info.race != races[side] or info.kind not in ["worker","unit","hero"] or not funds(side,info) or not has_requirements(side,info):
+		return false
+	var food := supply(side)
+	if food.x + int(info.food) > food.y:
+		return false
+	if info.kind == "hero":
+		var count := 0
+		for u in units:
+			if not u.alive() or u.side != side:
+				continue
+			if u.code == code or u.queue_code == code:
+				return false
+			if u.kind == "ace" or (not u.queue_code.is_empty() and data(u.queue_code).kind == "hero"):
+				count += 1
+		if count >= hq_tier(side):
+			return false
+	return true
+
+func train_entry(side: int, code: String) -> bool:
+	if not can_train(side,code):
+		return false
+	var info := data(code)
+	for u in units:
+		if not u.alive() or u.side != side or not u.structure() or time < u.building_until or not u.queue_code.is_empty():
+			continue
+		if code not in data(u.code).trains:
+			continue
+		pay(side,info)
+		u.queue_code = code
+		u.queue_upgrade = false
+		u.ready = time + clampf(float(info.seconds)*.21,3.0,16.0)
+		return true
+	return false
+
+func upgrade_entry(u: Piece, code: String) -> bool:
+	var info := data(code)
+	if u == null or not u.alive() or not u.structure() or not u.queue_code.is_empty() or time < u.building_until or info.is_empty() or code not in data(u.code).upgrades:
+		return false
+	if not funds(u.side,info) or not has_requirements(u.side,info):
+		return false
+	pay(u.side,info)
+	u.queue_code = code
+	u.queue_upgrade = true
+	u.ready = time+clampf(float(info.seconds)*.28,7.0,24.0)
+	return true
+
+func finish_production(u: Piece) -> void:
+	if u.queue_code.is_empty() or time < u.ready:
+		return
+	var code := u.queue_code
+	u.queue_code = ""
+	if u.queue_upgrade:
+		var info := data(code)
+		var fraction := u.hp/u.max_hp
+		u.title = info.name
+		u.art = info.portrait
+		u.code = code
+		u.max_hp = info.hp
+		u.hp = maxf(1,u.max_hp*fraction)
+		u.damage = info.damage
+		u.armor = info.armor
+		u.reach = info.range
+		u.anti_air = info.air
+		u.hit_ground = info.ground
+		u.rate = info.cooldown
+	else:
+		var recruit := spawn_entry(code,u.side,near(u.pos+Vector2(45,24)))
+		if recruit.kind == "engineer":
+			recruit.goal = "gather"
+			if owned(u.side,"engineer").size() % 3 == 0:
+				recruit.resource = "wood"
+
+func build_entry(side: int, code: String, p: Vector2) -> bool:
+	var info := data(code)
+	if info.is_empty() or code not in data(faction(side).worker).builds or not p.is_finite() or not open(p):
+		return false
+	if info.kind not in ["building","core"] or not funds(side,info) or not has_requirements(side,info):
+		return false
+	var worker := find_worker(side,p,145)
+	if worker == null or find_close(p,side,65,true) != null:
+		return false
+	for u in units:
+		if u.alive() and u.structure() and u.pos.distance_to(p) < u.radius + 35:
+			return false
+	pay(side,info)
+	var new_base := spawn_entry(code,side,p)
+	new_base.hp = .26*new_base.max_hp
+	new_base.building_until = time + clampf(float(info.seconds)*.23,4.5,17.0)
+	worker.goal = "gather"
+	worker.mine = -1
+	if info.kind == "core" and side == 1:
+		origin[side] = p
+	return true
+
+func gather_at(u: Piece, p: Vector2) -> bool:
+	var gap := 38.0
+	var index := -1
+	var resource := ""
+	for i in mines.size():
+		var distance := p.distance_to(mines[i].pos)
+		if distance < gap and int(mines[i].gold) > 0:
+			index = i
+			resource = "gold"
+			gap = distance
+	for i in woods.size():
+		var distance := p.distance_to(woods[i].pos)
+		if distance < gap and int(woods[i].wood) > 0:
+			index = i
+			resource = "wood"
+			gap = distance
+	if index < 0:
+		return false
+	if u.cargo > 0 and u.resource != resource:
+		u.pending_resource = resource
+		u.pending_mine = index
+		u.goal = "gather"
+		return true
+	u.resource = resource
+	u.mine = index
+	var sources := mines if resource == "gold" else woods
+	order(u,sources[index].pos,"gather")
+	return true
+
+func wood_source(p: Vector2) -> int:
+	var best := INF
+	var index := -1
+	for i in woods.size():
+		var distance := p.distance_squared_to(woods[i].pos)
+		if distance < best and int(woods[i].wood)>0:
+			best = distance
+			index = i
+	return index
+
+func hero_skill(hero: Piece, index: int) -> bool:
+	if hero == null or not hero.alive() or hero.kind != "ace" or index < 0 or index >= hero.skills.size() or index > 3:
+		return false
+	var level := mini(10,1+hero.xp/150)
+	if level < (6 if index == 3 else index+1) or hero.skill_ready[index] > time:
+		return false
+	var action: Array = hero.skills[index]
+	var target := enemy_for(hero,200)
+	var damage := 35.+float(level)*8.
+	match action[1]:
+		"mend":
+			var target_friend := hero
+			for u in units:
+				if u.side == hero.side and not u.structure() and u.alive() and u.pos.distance_to(hero.pos)<160 and u.hp/u.max_hp < target_friend.hp/target_friend.max_hp:
+					target_friend = u
+			target_friend.hp = minf(target_friend.max_hp,target_friend.hp+damage*1.7)
+		"guard":
+			hero.ward_until = time+6.0
+		"burst":
+			if target == null:
+				return false
+			for other in units:
+				if other.alive() and other.side != hero.side and other.pos.distance_to(target.pos)<75:
+					impact(hero,other,damage*1.35)
+			hero.firing = .19
+			hero.shot = target.pos
+		_:
+			if target == null:
+				return false
+			impact(hero,target,damage*1.6)
+			target.cooldown = maxf(1.7,target.cooldown)
+			hero.firing = .19
+			hero.shot = target.pos
+	hero.skill_ready[index] = time+(24.0 if index == 3 else 9.0+index*3.0)
+	if hero.side == 0:
+		notice.emit(str(action[0]))
+	return true

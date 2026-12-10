@@ -1,4 +1,4 @@
-name: Android skirmish
+name: World of War Android releases
 
 on:
   push:
@@ -9,27 +9,24 @@ permissions:
   contents: read
 
 jobs:
-  debug-apk:
+  verify-and-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
-    env:
-      GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /tmp/world-of-war-debug.keystore
-      GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
-      GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+    timeout-minutes: 24
+    outputs:
+      signed: ${{ steps.build.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Install tools
+      - name: Install Godot and Android tools
         run: |
           python3 tools/setup_android_sdk.py "$RUNNER_TEMP/android-sdk"
           curl -fLsS --retry 2 'https://downloads.godotengine.org/?version=4.7.2&flavor=stable&slug=linux.x86_64.zip&platform=linux.64' -o /tmp/godot.zip
           unzip -q /tmp/godot.zip -d /tmp/godot
           install /tmp/godot/Godot_v4.7.2-stable_linux.x86_64 "$RUNNER_TEMP/godot"
-          python3 tools/fetch_android_template.py "$HOME/.local/share/godot/export_templates/4.7.2.stable"
-          keytool -genkeypair -alias androiddebugkey -keystore "$GODOT_ANDROID_KEYSTORE_DEBUG_PATH" -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=World of War Android Debug'
+          python3 tools/fetch_android_template.py "$HOME/.local/share/godot/export_templates/4.7.2.stable" --release
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<GODOT_SETTINGS
           [gd_resource type="EditorSettings" format=3]
@@ -38,17 +35,51 @@ jobs:
           export/android/android_sdk_path = "$RUNNER_TEMP/android-sdk"
           export/android/java_sdk_path = "$JAVA_HOME"
           GODOT_SETTINGS
-      - name: Run the skirmish tests
+      - name: Run the skirmish and roster tests
         run: |
           "$RUNNER_TEMP/godot" --headless --editor --import --quit
-          "$RUNNER_TEMP/godot" --headless --script res://tests/skirmish.gd
-      - name: Export and verify
+          timeout 120 "$RUNNER_TEMP/godot" --headless --script res://tests/skirmish.gd 2>&1 | tee "$RUNNER_TEMP/skirmish.out"
+          if grep -q "SCRIPT ERROR" "$RUNNER_TEMP/skirmish.out"; then exit 1; fi
+          grep -q 'Passed AI retreat routes' "$RUNNER_TEMP/skirmish.out"
+          python3 tests/release_retention.py
+      - name: Build and check the release certificate
+        id: build
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
-          mkdir -p "$RUNNER_TEMP/build"
-          "$RUNNER_TEMP/godot" --headless --export-debug Android "$RUNNER_TEMP/build/World-of-War-RTS-debug.apk"
-          "$RUNNER_TEMP/android-sdk/build-tools/36.1.0/apksigner" verify "$RUNNER_TEMP/build/World-of-War-RTS-debug.apk"
+          if [[ -z "$ANDROID_CERT_SHA256" && -z "$ANDROID_KEYSTORE_BASE64" ]]; then
+            echo '::warning::Android publication awaits the repository release signing setup.'
+            echo 'signed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          export WORLD_OF_WAR_ANDROID_SDK="$RUNNER_TEMP/android-sdk"
+          export GODOT_EXECUTABLE="$RUNNER_TEMP/godot"
+          bash tools/sign_android.sh "$RUNNER_TEMP/build"
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.signed == 'true'
         with:
-          name: World-of-War-RTS-arm64-debug
-          path: ${{ runner.temp }}/build/World-of-War-RTS-debug.apk
+          name: World-of-War-RTS-arm64
+          path: ${{ runner.temp }}/build/World-of-War-RTS.apk
           if-no-files-found: error
+
+  publish:
+    if: needs.verify-and-build.outputs.signed == 'true'
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: World-of-War-RTS-arm64
+          path: ${{ runner.temp }}/build
+      - name: Publish and retain the newest five automated APK releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/publish_android.sh "$RUNNER_TEMP/build/World-of-War-RTS.apk"

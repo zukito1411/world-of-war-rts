@@ -16,6 +16,18 @@ const AMBER = Color("#efc881")
 const FOE = Color("#ff7768")
 
 var game: Battle
+var theater: Dictionary
+var started := false
+var setup: PanelContainer
+var roster_panel: PanelContainer
+var roster_title: Label
+var roster_grid: GridContainer
+var skills_panel: PanelContainer
+var skill_body: VBoxContainer
+var race_picker: OptionButton
+var hero_picker: OptionButton
+var enemy_picker: OptionButton
+var difficulty_picker: OptionButton
 var camera: Camera2D
 var canvas: CanvasLayer
 var hud: Control
@@ -36,8 +48,8 @@ var frame_time: float = 0.0
 
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://assets/theater.json"))
-	game = Battle.new(data)
+	theater = JSON.parse_string(FileAccess.get_file_as_string("res://assets/theater.json"))
+	game = Battle.new(theater)
 	game.notice.connect(show_notice)
 	game.finished.connect(match_result)
 	camera = Camera2D.new()
@@ -50,7 +62,8 @@ func _ready() -> void:
 	add_child(camera)
 	camera.make_current()
 	make_hud()
-	show_notice("Select your army, then tap terrain to issue an order.")
+	make_match_setup()
+	show_notice("Choose your faction, hero and opponent.")
 
 func style(fill: String, line: String = "#2c474f") -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
@@ -138,16 +151,25 @@ func make_hud() -> void:
 	actions.add_child(action("Select army",select_army,108))
 	actions.add_child(action("Attack-move",func(): set_mode("advance"),110))
 	actions.add_child(action("Move",func(): set_mode("move"),68))
-	actions.add_child(action("Engineer · 80",func(): recruit("engineer"),115))
-	actions.add_child(action("Rifle · 115",func(): recruit("rifle"),95))
-	actions.add_child(action("Ace · 265",func(): recruit("ace"),92))
-	actions.add_child(action("Foundry · 220",func(): set_build("foundry"),110))
-	actions.add_child(action("Core · 460",func(): set_build("core"),95))
+	actions.add_child(action("Recruit worker",func(): recruit("engineer"),128))
+	actions.add_child(action("Roster & tech",open_roster,126))
+	actions.add_child(action("Hero skills",open_skills,112))
+	actions.add_child(action("Rally workers",rally_workers,120))
 	actions.add_child(action("Forge",open_forge,75))
 	actions.add_child(action("Home",func(): camera.position=game.origin[0],70))
 	toast = caption("",15,MINT)
 	flow.add_child(toast)
 	make_forge()
+	make_roster()
+	make_skills()
+
+func rally_workers() -> void:
+	if not started:
+		return
+	for u in game.owned(0,"engineer"):
+		u.goal = "gather"
+		u.mine = -1
+	show_notice("Workers returned to gathering.")
 
 func make_forge() -> void:
 	gear_panel = panel(Rect2(380,167,520,0))
@@ -155,7 +177,7 @@ func make_forge() -> void:
 	layout.add_theme_constant_override("separation",6)
 	gear_panel.add_child(layout)
 	layout.add_child(caption("WAR FORGE",22))
-	layout.add_child(caption("Bring your Ace within range. Gear replaces its previous forge weapon.",14,QUIET))
+	layout.add_child(caption("Bring a hero within range. Gear replaces their previous forge weapon.",14,QUIET))
 	for i in Battle.FORGE.size():
 		var row: Array = Battle.FORGE[i]
 		var b := action("%s    %dg  ·  %d XP    +%d damage" % [row[0],row[1],row[2],row[3]],func(): buy_gear(i),380)
@@ -169,8 +191,8 @@ func open_forge() -> void:
 	gear_panel.show()
 
 func buy_gear(i: int) -> void:
-	var heroes := game.owned(0,"ace")
-	if not heroes.is_empty() and game.purchase(heroes[0],i):
+	var hero := current_hero()
+	if hero != null and game.purchase(hero,i):
 		gear_panel.hide()
 	else:
 		show_notice("Forge unlocks at 4:20. Bring an Ace with enough XP and gold.")
@@ -186,12 +208,10 @@ func set_mode(m: String) -> void:
 		select_army()
 	show_notice("Tap the field to " + ("advance and engage." if m == "advance" else "move."))
 
-func set_build(kind: String) -> void:
-	building = kind
-	show_notice("Tap open ground within an engineer's reach.")
-
 func recruit(kind: String) -> void:
-	show_notice(("Deployed " + kind) if game.train(0,kind) else "Need gold and a ready production building.")
+	if not started:
+		return
+	show_notice(("Queued " + str(game.data(game.faction(0).worker).name)) if game.train(0,kind) else "Check gold, lumber, supply, and the production queue.")
 
 func show_notice(message: String) -> void:
 	if toast != null:
@@ -226,10 +246,10 @@ func draw_minimap() -> void:
 	minimap.draw_rect(Rect2(camera.get_screen_center_position()/3200.0*size-view/2,view),Color(0.8,0.93,0.97,0.6),false,1.0)
 
 func field_click(p: Vector2) -> void:
-	if game.ended:
+	if game.ended or not started or roster_panel.visible or gear_panel.visible or skills_panel.visible:
 		return
 	if building != "":
-		if game.build(0,building,p):
+		if game.build_entry(0,building,p):
 			show_notice("Construction started")
 			building = ""
 		else:
@@ -247,11 +267,7 @@ func field_click(p: Vector2) -> void:
 	for u in selected:
 		var spread := Vector2.RIGHT.rotated(index*2.399963)*minf(50,12*sqrt(index))
 		if u.kind == "engineer":
-			var mine := game.available_mine(p,0)
-			if mine >= 0 and p.distance_to(game.mines[mine].pos) <= 46:
-				u.mine = mine
-				game.order(u,game.mines[mine].pos,"gather")
-			else:
+			if not game.gather_at(u,p):
 				game.order(u,p+spread,"move")
 		elif target != null and mode == "advance":
 			game.order(u,target.pos,"advance",target)
@@ -260,6 +276,8 @@ func field_click(p: Vector2) -> void:
 		index += 1
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not started:
+		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
@@ -285,26 +303,29 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_M: set_mode("move")
 			KEY_ESCAPE:
 				gear_panel.hide()
+				roster_panel.hide()
+				skills_panel.hide()
 				building = ""
 
 func _process(delta: float) -> void:
 	frame_time = minf(frame_time + delta,0.3)
 	while frame_time >= 0.05:
-		game.tick(0.05)
+		if started:
+			game.tick(0.05)
 		frame_time -= 0.05
 	selected.assign(selected.filter(func(u): return u.alive()))
 	var seconds := int(game.time)
-	var hero: Array[Battle.Piece] = game.owned(0,"ace")
-	summary.text = "%d GOLD     %d TROOPS     %02d:%02d" % [game.gold[0],game.force(0).size(),seconds/60,seconds%60]
-	banner.text = "IRON VAULT" + ("  ·  WARD ACTIVE" if game.ward_active() else "  ·  RAPIER LOOSE" if game.rapier.is_finite() else "") 
-	banner.text = banner.text + ("      FOUNTAIN  ·  TIER %d" % game.wave_level if game.wave_level>0 else "      FOUNTAIN OPENS AT 2:20")
-	selected_text.text = "%s   /   %s%s" % [("%d selected" % selected.size()) if not selected.is_empty() else "Tap a unit or select army", mode.capitalize() if building=="" else "Place "+building, ("   ·   Ace %d XP" % hero[0].xp) if not hero.is_empty() else ""]
+	var hero := current_hero()
+	var food := game.supply(0)
+	summary.text = "%d GOLD     %d WOOD     %d/%d FOOD     %02d:%02d" % [game.gold[0],game.lumber[0],food.x,food.y,seconds/60,seconds%60]
+	banner.text = game.race_name(0)+" vs "+game.race_name(1)+"     ·     FOUNTAIN "+("TIER %d" % game.wave_level if game.wave_level>0 else "OPENS AT 2:20")
+	selected_text.text = "%s   /   %s%s" % [(selected[0].title if selected.size()==1 else "%d selected" % selected.size()) if not selected.is_empty() else "Tap a unit or select army", mode.capitalize() if building=="" else "Place "+str(game.data(building).get("name",building)), ("   ·   %s  %d XP" % [hero.title,hero.xp]) if hero!=null else ""]
 	if toast_end < game.time:
 		toast.text = ""
 	if gear_panel.visible:
 		for i in gear_buttons.size():
 			var item: Array = Battle.FORGE[i]
-			gear_buttons[i].disabled = hero.is_empty() or game.time<260 or hero[0].xp<item[2] or game.gold[0]<item[1] or hero[0].perk>=i or hero[0].pos.distance_to(game.forge)>80
+			gear_buttons[i].disabled = hero==null or game.time<260 or hero.xp<item[2] or game.gold[0]<item[1] or hero.perk>=i or hero.pos.distance_to(game.forge)>80
 	minimap.queue_redraw()
 	queue_redraw()
 
@@ -327,6 +348,11 @@ func _draw() -> void:
 		draw_arc(p,22,0,TAU,20,Color(AMBER,0.38),1,true)
 		if mine.gold<=0:
 			draw_line(p-Vector2(10,10),p+Vector2(10,10),FOE,2)
+	for timber in game.woods:
+		var p: Vector2 = timber.pos
+		if timber.wood > 0 and p.distance_squared_to(center)<550000:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-9,8),p+Vector2(0,-12),p+Vector2(9,8)]),Color("#405c43"))
+			draw_line(p+Vector2(0,-8),p+Vector2(0,11),Color("#88ab64"),1.3,true)
 	site_marker(game.forge,"WAR FORGE",AMBER,34)
 	site_marker(game.fountain,"FOUNTAIN OF TRIALS",MINT,47)
 	site_marker(game.vault,"IRON VAULT",FOE,66)
@@ -335,15 +361,17 @@ func _draw() -> void:
 	for u in game.units:
 		if not u.alive() or u.pos.distance_squared_to(center)>900000:
 			continue
-		var color := MINT if u.side==0 else FOE if u.side==1 else AMBER
+		var color := game.faction_color(u.side) if u.side < 2 else AMBER
 		var p: Vector2 = u.pos
 		var r: float = u.radius
 		draw_set_transform(p)
 		draw_circle(Vector2(2,5),r+1,Color(0.03,0.07,0.09,0.65))
-		if PORTRAITS.has(u.kind):
-			var icon: Texture2D = PORTRAITS[u.kind]
+		if PORTRAITS.has(u.art):
+			var icon: Texture2D = PORTRAITS[u.art]
 			draw_texture_rect(icon,Rect2(Vector2(-r,-r)*0.92,Vector2.ONE*r*1.84),false,Color.WHITE.lerp(color,0.20))
 			draw_arc(Vector2.ZERO,r,0,TAU,28,color,1.8,true)
+		elif u.side < 2:
+			draw_emblem(u,color)
 		else:
 			draw_circle(Vector2.ZERO,r-2,color.darkened(0.56))
 			draw_arc(Vector2.ZERO,r,0,TAU,16,color,2,true)
@@ -358,3 +386,220 @@ func _draw() -> void:
 		if u.firing>0:
 			draw_line(Vector2.ZERO,u.shot-p,Color(color, u.firing/0.19),2.0,true)
 		draw_set_transform(Vector2.ZERO)
+
+func make_match_setup() -> void:
+	setup = panel(Rect2(393,152,494,0))
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation",11)
+	setup.add_child(content)
+	content.add_child(caption("CHOOSE YOUR FACTION",24))
+	content.add_child(caption("Your faction",14,QUIET))
+	race_picker = OptionButton.new()
+	content.add_child(race_picker)
+	content.add_child(caption("Starting hero",14,QUIET))
+	hero_picker = OptionButton.new()
+	content.add_child(hero_picker)
+	content.add_child(caption("Enemy faction",14,QUIET))
+	enemy_picker = OptionButton.new()
+	content.add_child(enemy_picker)
+	content.add_child(caption("Enemy difficulty",14,QUIET))
+	difficulty_picker = OptionButton.new()
+	content.add_child(difficulty_picker)
+	for label in ["Normal","Hard","Insane"]:
+		difficulty_picker.add_item(label)
+	difficulty_picker.select(2)
+	for f in game.roster.factions:
+		race_picker.add_item(f.name,f.id)
+		enemy_picker.add_item(f.name,f.id)
+	race_picker.select(8)
+	enemy_picker.select(3)
+	race_picker.item_selected.connect(refresh_heroes)
+	refresh_heroes(8)
+	content.add_child(action("Start skirmish",start_match,292))
+
+func refresh_heroes(index: int) -> void:
+	hero_picker.clear()
+	for raw in game.roster.factions[race_picker.get_item_id(index)].heroes:
+		hero_picker.add_item(game.data(raw).name)
+
+func start_match() -> void:
+	var player := race_picker.get_selected_id()
+	var opponent := enemy_picker.get_selected_id()
+	var hero: String = game.roster.factions[player].heroes[hero_picker.selected]
+	game = Battle.new(theater,player,opponent,difficulty_picker.selected,hero)
+	game.notice.connect(show_notice)
+	game.finished.connect(match_result)
+	camera.position = game.origin[0]
+	selected.clear()
+	setup.hide()
+	started = true
+	show_notice("Open the roster to train, build, and upgrade.")
+	queue_redraw()
+
+func make_roster() -> void:
+	roster_panel = panel(Rect2(255,103,770,445))
+	var layout := VBoxContainer.new()
+	layout.add_theme_constant_override("separation",8)
+	roster_panel.add_child(layout)
+	var heading := HBoxContainer.new()
+	layout.add_child(heading)
+	roster_title = caption("",23)
+	roster_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	heading.add_child(roster_title)
+	heading.add_child(action("Close",func(): roster_panel.hide()))
+	var bar := HBoxContainer.new()
+	layout.add_child(bar)
+	for i in ["Army","Heroes","Buildings","Upgrades"]:
+		bar.add_child(action(i,func(): populate_roster(i),112))
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.y = 316
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	layout.add_child(scroll)
+	roster_grid = GridContainer.new()
+	roster_grid.columns = 2
+	roster_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	roster_grid.add_theme_constant_override("h_separation",6)
+	roster_grid.add_theme_constant_override("v_separation",5)
+	scroll.add_child(roster_grid)
+	roster_panel.hide()
+
+func open_roster() -> void:
+	if not started:
+		return
+	populate_roster("Army")
+	roster_panel.show()
+
+func populate_roster(page: String) -> void:
+	var f := game.faction(0)
+	roster_title.text = f.name + "  /  " + page
+	for item in roster_grid.get_children():
+		roster_grid.remove_child(item)
+		item.queue_free()
+	var codes: Array = []
+	match page:
+		"Army": codes = [f.worker]+f.units
+		"Heroes": codes = f.heroes
+		"Buildings": codes = [f.core] + f.buildings
+		"Upgrades":
+			codes = f.tier.slice(1)
+			for id in f.buildings:
+				for upgrade in game.data(id).upgrades:
+					if upgrade not in codes:
+						codes.append(upgrade)
+	for id in codes:
+		var info := game.data(id)
+		var name: String = info.name
+		var stat := "%dg" % info.gold
+		if int(info.wood)>0:
+			stat += "  %dw" % info.wood
+		var b := action("%s   ·   %s" % [name,stat],func(): roster_action(id,page),355)
+		b.add_theme_font_size_override("font_size",14)
+		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		var needs: Array[String] = []
+		for req in info.requires:
+			needs.append(game.data(req).get("name",req))
+		if not needs.is_empty():
+			b.tooltip_text = "Requires " + ", ".join(needs)
+		elif not info.producer.is_empty() and page in ["Army","Heroes"]:
+			var provider := game.data(info.producer[0])
+			b.tooltip_text = "Trained at the " + provider.get("name",info.producer[0])
+		roster_grid.add_child(b)
+
+func roster_action(code: String, page: String) -> void:
+	var info := game.data(code)
+	if page == "Buildings":
+		if code not in game.data(game.faction(0).worker).builds:
+			show_notice(info.name+" is created by upgrading its earlier building.")
+			return
+		building = code
+		roster_panel.hide()
+		show_notice("Place " + info.name + " near a worker.")
+		return
+	if page == "Upgrades":
+		for base in game.units:
+			if base.alive() and base.side==0 and base.structure() and game.upgrade_entry(base,code):
+				show_notice("Upgrading to " + info.name)
+				roster_panel.hide()
+				return
+	elif game.train_entry(0,code):
+		show_notice("Training " + info.name)
+		roster_panel.hide()
+		return
+	var ready: Array[String] = []
+	for dependency in info.requires:
+		if not game.owns_code(0,dependency):
+			ready.append(game.data(dependency).get("name",dependency))
+	if not ready.is_empty():
+		show_notice("Requires " + ", ".join(ready))
+	elif not info.producer.is_empty() and page!="Upgrades":
+		show_notice("Check resources, supply, and the " + game.data(info.producer[0]).get("name","producer") + " queue.")
+	else:
+		show_notice("Check resources, hero slots, and building requirements.")
+	roster_panel.hide()
+
+func current_hero() -> Battle.Piece:
+	for u in selected:
+		if u.alive() and u.kind=="ace":
+			return u
+	var heroes := game.owned(0,"ace")
+	return heroes[0] if not heroes.is_empty() else null
+
+func make_skills() -> void:
+	skills_panel = panel(Rect2(393,188,494,0))
+	skill_body = VBoxContainer.new()
+	skill_body.add_theme_constant_override("separation",7)
+	skills_panel.add_child(skill_body)
+	skills_panel.hide()
+
+func open_skills() -> void:
+	var hero := current_hero()
+	if hero == null:
+		show_notice("Recruit a hero first.")
+		return
+	for child in skill_body.get_children():
+		skill_body.remove_child(child)
+		child.queue_free()
+	var lvl := mini(10,1+int(hero.xp/150))
+	skill_body.add_child(caption(hero.title+"  /  Level %d" % lvl,20))
+	for i in mini(4,hero.skills.size()):
+		var kind: Array = hero.skills[i]
+		var label := "%s  ·  %s  ·  Lv %d" % [kind[0],kind[1].capitalize(),6 if i==3 else i+1]
+		var b := action(label,func(): cast_selected(hero,i))
+		b.disabled = lvl<(6 if i==3 else i+1) or hero.skill_ready[i]>game.time
+		skill_body.add_child(b)
+	skill_body.add_child(action("Close",func(): skills_panel.hide()))
+	skills_panel.show()
+
+func cast_selected(hero: Battle.Piece, i: int) -> void:
+	if game.hero_skill(hero,i):
+		skills_panel.hide()
+	else:
+		show_notice("This skill needs an enemy within range or has a cooldown.")
+		skills_panel.hide()
+
+func draw_emblem(u: Battle.Piece, pigment: Color) -> void:
+	var r := u.radius*.78
+	if u.structure():
+		var n := 4+(game.races[u.side]%3)
+		var stone := PackedVector2Array()
+		for i in n:
+			stone.append(Vector2.UP.rotated(TAU*float(i)/n+PI/4.)*r)
+		draw_colored_polygon(stone,pigment.darkened(.65))
+		draw_polyline(PackedVector2Array(Array(stone)+[stone[0]]),pigment,2.0,true)
+		draw_rect(Rect2(-r*.34,-r*.34,r*.68,r*.68),pigment.darkened(.2))
+		return
+	match u.flavor:
+		"siege":
+			draw_rect(Rect2(-r,-r*.62,r*2,r*1.24),pigment.darkened(.32))
+			draw_line(Vector2.ZERO,u.orient*r*1.25,Color("#c2a88e"),3.5,true)
+		"air":
+			draw_colored_polygon(PackedVector2Array([Vector2(-r,4),Vector2(0,-r),Vector2(r,4),Vector2(0,1)]),pigment)
+		"support":
+			draw_circle(Vector2.ZERO,r*.72,pigment.darkened(.48))
+			draw_line(Vector2(-r*.55,0),Vector2(r*.55,0),pigment,2.4,true)
+			draw_line(Vector2(0,-r*.55),Vector2(0,r*.55),pigment,2.4,true)
+		_:
+			var shape := PackedVector2Array([Vector2(-r,0),Vector2(-r*.52,-r*.75),Vector2(r*.52,-r*.75),Vector2(r,0),Vector2(r*.5,r*.74),Vector2(-r*.5,r*.74)])
+			draw_colored_polygon(shape,pigment.darkened(.36 if u.kind=="ace" else .49))
+			draw_line(Vector2(0,-r*.7),Vector2(0,r*.62),pigment,2.1,true)
+			draw_line(Vector2.ZERO,u.orient*r,pigment,2.4,true)

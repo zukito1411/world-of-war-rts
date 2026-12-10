@@ -1,25 +1,22 @@
 # World of War RTS
 
-World of War RTS is an offline Android skirmish prototype based on the World of War custom map. It runs in Godot. An Android player needs only the APK.
+Play an offline Android skirmish with any of the nine World of War factions. Choose a faction, starting hero, opponent, and difficulty on the setup screen. The mobile build uses the map's roster data and geography in a standalone 2D Godot simulation.
+
+## Factions
+
+Tideborne Naga, Nerubian Brood, Furbolg Clans, Human, Orc, Undead, Night Elf, Shadow Hunters, and Mobile Suit Corps. The roster screen includes workers, recruits, heroes, structures, and building upgrades. Units use their faction's training facilities and requirements.
 
 ## Play
 
-- Tap a unit to select it, or tap **Select army** for the whole force.
-- Select **Attack-move** or **Move**, then tap the battlefield. Drag the battlefield or tap the minimap to change the camera.
-- Engineers shuttle gold between mines and a command core. Train troops at a foundry and place new buildings near an engineer.
-- Fight the Fountain of Trials waves for gold and Ace XP. Bring the Ace to the War Forge to buy gear.
-- Find the Iron Vault at the red minimap marker. Defeat its four golems, then the Sovereign. The Divine Rapier returns to the vault after two minutes on the ground.
-- Destroy the opposing side's structures. A losing computer player can evacuate engineers and establish one replacement base.
+- Select an army or tap a unit. Tap terrain to order it to move or attack-move. Drag the battlefield or use the minimap to pan.
+- Use **Roster & tech** for faction-specific troops, hero recruitment, buildings and upgrades. Workers can gather gold or wood. Some units fly, support friendly units, or specialize in siege or anti-air.
+- **Hero skills** exposes each hero's palette. The Godot implementation uses adapted skill effects and cooldowns for the 2D skirmish.
+- The Fountain of Trials supplies encounter XP. Bring a hero to the War Forge to buy gear. At the red minimap marker, kill the four golems and the Sovereign to claim Divine Rapier.
+- Destroy the opposing structures. Insane AI grows its economy, scouts for exposed structures, recruits counters, reinforces ongoing sieges, defends threats, and can evacuate workers once.
 
-## Port scope
+## Build and test
 
-The Android build is a two-side, single-player skirmish with one unit roster. Coastlines, cliffs, starting sites, mine locations, encounter locations and mine capacity come from the World of War map. The unit and building portraits were extracted from the original procedural Mobile Suit art in an earlier revision of the same map. The terrain artwork was rasterized from the map's geometry and pathing. See [asset notes](assets/README.md).
-
-The skirmish ports gathering, construction, attack-move, the fountain, the forge, the vault, the Rapier lifecycle and AI retreat. The original nine-faction roster, hero kits, Warcraft model animations and multiplayer are outside this build.
-
-## Build
-
-Open `project.godot` in Godot 4.7.2. The repository includes an arm64 Android export preset. Install the matching Godot Android export template and Android SDK build tools, then configure the Android SDK and Java paths in Godot.
+Open `project.godot` in Godot 4.7.2. The project targets ARM64 Android and runs without a Warcraft III installation.
 
 ```sh
 godot --headless --editor --import --quit
@@ -27,4 +24,22 @@ godot --headless --script res://tests/skirmish.gd
 godot --headless --export-debug Android /absolute/path/World-of-War-RTS-debug.apk
 ```
 
-The [Android workflow](https://github.com/zukito1411/world-of-war-rts/actions/workflows/android.yml) runs the skirmish checks and produces a signed debug APK as a build artifact. The debug certificate is for direct installation and testing.
+Use the matching Godot template and configure the Android SDK and Java paths in Godot. The original 3D unit animations and multiplayer are outside this skirmish build. [Asset notes](assets/README.md)
+
+## Automated signed APK releases
+
+Every push to `main` starts the Android workflow. The workflow runs tests, builds the APK, verifies the pinned signing certificate, and publishes a GitHub Release with a unique increasing Android version code. It retains the newest five automated Android releases. Releases outside that managed set are preserved.
+
+Set up signing once from an authenticated GitHub CLI session. Use the existing World of War keystore when preserving installed-app upgrades. The setup command stores the keystore and passwords in GitHub Actions secrets, pins its SHA-256 certificate, and starts the workflow.
+
+```sh
+bash tools/setup_release_signing.sh /secure/path/world-of-war.p12
+```
+
+For a first permanent release key, generate a dedicated keystore and keep an encrypted backup.
+
+```sh
+bash tools/setup_release_signing.sh --create /secure/path/world-of-war.p12
+```
+
+The workflow runs verification without publishing until the signing setup is present. After setup, every published APK uses the pinned certificate. [Android workflow](https://github.com/zukito1411/world-of-war-rts/actions/workflows/android.yml)
