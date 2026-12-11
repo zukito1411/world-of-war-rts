@@ -1,0 +1,128 @@
+name: Publish wall map launch compatibility
+
+on:
+  push:
+    branches: [codex/wall-map-launch-compat]
+    paths: [.github/workflows/wall-map-launch-compat.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 592fba2457c2fe80b6f1132bbcc82bbbed3319bc
+      - name: Rebuild and verify the Warsmash map
+        run: |
+          build_dir="$RUNNER_TEMP/wall-launch"
+          mkdir -p "$build_dir"
+          base64 --decode <<'MAP_BUNDLE' | tar -xz -C "$build_dir"
+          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
+          j0UYKz0Q0pmJXIbbReStwIyXa2HTP5aK7TLydqRWoUDDKAvK5dA7KyjnkT7firoL2Vi8iIw5Mpjj+ng1ctquHssiiZgF19v2JOvH
+          +QFiXNrcqybKgoT2NbTUXQ4cdY3mUZpv8UOzbZcvnWwzBPggRymfyqvTFjTRcUrzKWapViuxZPXvSlGnlRV1Wqqos/5FlfJamzXq
+          +P4jDCKvwM/He49jOEbunS1cP7rae7oJUyy/Xh1ct/SKU0sdhVocM7jEPvpWOiGhMPBlYV74VBIP1tZQTbGDYshWUXJr3VHw27qE
+          I5G02YU+mLcMN03jYLrBzQ8fk2AOnNvE0DkuJJjGNxUPRpE6EnS3C5MOUSN7FxBdhSOpta6i+HIf1K1lsv1KSg1iSw4R5/bge+r4
+          95TxaWRJMZQXK0OREGGlXPn4QjAX8BZOZLoD1K7pXHtinTIjOwXwIgVB9xwqliGnUfe6xDo2RLVMWNf/6vpfuf7X7Rz1nX7X7tX1
+          v39C/U//AcLfUv+zrG53UKn/OX3Hqut/f0X7APtFdo9uyJpTVwzsmdObOtOjWe9o4NtHh1bPtrzD/qHle/6R3XVdxz2Y2Ud2v++I
+          riW6U+eo5/f6B0eO4zY54st+pDJkH2g7al658QEEVp2fcY6Zewji7U4PfefIPxz03P5B35tZ/mA2nVq+7fVnju05XdCKQzF1nV7X
+          tmaeczBzjkBXDr0ZzQFIz7w4WKfJPhxdVlEocXu2c+hMe77wB57dG+Af+8gTjuf4vuV1B67bO7K6Ts92/R50DZzZzLUs37H6/sz3
+          7H4TUN/SGtSPaWAJt43b/1xXWO//9f6/ff/nsA//1fv/P2H/16/3/j33f6xuf2v/7w169f7/VzQ/mM3Y3t48SJm7X91R2XTrVUP+
+          uM3vDWDTdDudXvfI6XmHzCYRN/b29nbgabTb7V24vv2W7TkHh9zusjZ+9hm88aIQRBKmDLMs7wX7XqSP/v1q6d6I+IXYpLG7PLmG
+          v+rO/KWgrNAiCOcqNYx511TMsei7E9Vz91piO1tGaaJdv/9cVCWaXkG8gO//AFTH8zkl0BHb/aj2GnvpzVpg6TUVq8hn8tcpCVu4
+          ob8UlV56qEIoGs7SGCZwzhD0eeSfI6icO6EemerJ5tcx5igexwLeZhjy0drcV4vAWyBqnq1AXbqo4s1xHvv+mzBIK0g38Er9XAJ7
+          ebF+muHRZjbLUSrW5Rhf082OTUFo8jJ8I/Hdi7pYAKIn/mxN0WDzZTR1l+p3WLmcp1G0FG6oJ2a+O352dsLubiNGP9v4OKLz12/u
+          wwOI0ngjGiUzz6NxsMn8uzLsA8fpW/ZRpzNwBhaE4mXDLqClRRfPaMq9wx4/ZG38IEsucSOTOKV/2dsnk6WbpD99eUfnOhbvA3H1
+          ONqEqYIh0eQAbugtovitu1x+2dhT1w8KQQEA/iMGZ2IpPEzVkrxGLNxsgW+B5mAqORnMS4StIgRSvWI2g0FF53wRJRm58zjarNnb
+          04kbnHlugZZ8ng2HG34ETg++KGbNNqGcH4acpWKtFDLjDP1esqpx9wkef8wh/yWH0oJ2NXAIweye/mAmEX0lMeE/FhEqNt7V9vfZ
+          IypOIP3xzPUEllEUh/GXEdEmZSv3El0L4kbLk2aHxYzOR7B7SE3FNxiIhlelaX4Kprt8wm6UqEvml/fzntCeue8FonlKrtYAuXoC
+          Vsrn13x+wxHnp6HJtgeizoiuQhHzV8+Ofzp5PTk7Pz4/mbw+OXv55vXjk8n3L5894fNo6e/BZPjwR0/w7M3zRyev+VUU0RTy0cyU
+          enBoc5u0ejDo8wO7rNZPJo/B4u/Y0UoajZpLv4yiK2RKeUFJM1zw9GWjDSp2Og+jWDDX8wIfojN3KZ3EtqbRL3hI1xYu2Guaulh+
+          xfs4+O/fBGBeaxQNQ0NVv8ODGUq0g+Mld1M4intXAsPpF/mRV6aKaqKw459Lx0JqZipgsDPoeYZDpEAMKn8X0PlbpBz4f5ogRcb3
+          crNCxTylS0Dy+qWpDLVdkTZ207wZJKe9JqNCeYN2JgmNbimKdkkUbZCGzqgzugb2Ed6wgjeZh/Xx7uRIRRFqvYa5ExT86qcBgjjB
+          5HYBt7eBtXXehztzyFhnt1QPMVaBg1s6JmYYuCKus+Z5tEnEE3hr3jtus94e9WZ9/xi5Ul62NnyVrXX3sEID7lX1ggPRWvMo4jpI
+          r0DFkBcjdqj1gCY/ejxZg7qCuLHOjwqLxVt46603+Ebq5rY3UjS+FvMgSTOVP3kP5i0ZqmwgMPnJjycvzifKUT1/+ebsZPLk5dsX
+          5mdiBXbfi/PNK1OzofsxollJrDln78D95sXp+eTs5NnJ4/OTJxwNayfdj5a/7pwI6380jxJ8McvLsx9OfpqcnD0+fnXCLY7Rn465
+          utejhaMqB207c+OHlg0hSRu/HPJB1Yl/gn0XXlwZtRZ/4Fuy38q73FSVj7nT+2xtBKXI6WWMm8ZHvA8t03G6hxitwpdef1cI9onL
+          lMoQrGj7jFND+Q58YZi84/RIBFzHjbZ1HniXZZO+E8VgB4rj01cb6bM/BUPX2sbwfQwn1gzJXsbuOwLnHcdDo/nmhdRf/EFF8z4k
+          uUfNY7Vd03Cn1yutJ1M2o/QWPMgLiMFnN0ZTDmduFixwkNeaPcIHhjxmz4IQzproaZgfu/MOO4/UARgGUXCnbi3jP3+GEAy3dQwR
+          sLPTNDUFhZN5UOhynTisW93qVre61a1udatb3epWt7rVrW51q1vd6la3utWtbnWrW93qVre61a1udatb3er2t7f/A/rq/Q8AeAAA
+          MAP_BUNDLE
+          python3 "$build_dir/repack.py" World-of-War.w3x "$build_dir/World-of-War.w3x"
+          printf '%s  %s\n' bffad3dd470d2bfac30ebf4a90555919749d949b51bf00f9dc3e04da11c82dcc "$build_dir/World-of-War.w3x" | sha256sum --check -
+          cp "$build_dir/World-of-War.w3x" World-of-War.w3x
+      - name: Update main and publish the verified map
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_dir="$RUNNER_TEMP/wall-launch"
+          prior_release=world-of-war-2026-12-11-builder-wall-placement
+          release_tag=world-of-war-2026-12-11-wall-launch-fix
+          gh release download "$prior_release" --pattern World-of-War-Classic.w3x --pattern World-of-War-RTS-arm64-debug.apk --dir "$build_dir"
+          printf '%s  %s\n' 391b97983e1fb465604a83c040010c65f53e59488df6818162190dcd2644b633 "$build_dir/World-of-War-Classic.w3x" | sha256sum --check -
+          printf '%s  %s\n' 98f4f4c2fff44416d2b385f522c9c594cacaefd6bc087b97ea1c727ab64d469e "$build_dir/World-of-War-RTS-arm64-debug.apk" | sha256sum --check -
+          git fetch --no-tags origin refs/heads/main
+          current="$(git rev-parse FETCH_HEAD)"
+          if [[ "$current" == 592fba2457c2fe80b6f1132bbcc82bbbed3319bc ]]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -- World-of-War.w3x
+            git commit -m 'Fix map startup with compatible wall selection'
+            git push origin HEAD:refs/heads/main
+            current="$(git rev-parse HEAD)"
+          elif [[ "$(git rev-parse "$current:World-of-War.w3x")" != "$(git hash-object World-of-War.w3x)" ]]; then
+            printf 'Main changed since the input map was verified.\n' >&2
+            exit 1
+          fi
+          if ! gh release view "$release_tag" >/dev/null 2>&1; then
+            gh release create "$release_tag" World-of-War.w3x "$build_dir/World-of-War-Classic.w3x" "$build_dir/World-of-War-RTS-arm64-debug.apk" \
+              --target "$current" --latest --title "World of War Map Launch Fix" \
+              --notes "Fixes the newer game data warning caused by the wall selection update. A builder must activate Build Wall Line before a drag can place or extend walls. Walls are deselected if clicked. The Classic map retains its two-cast controls."
+          fi
